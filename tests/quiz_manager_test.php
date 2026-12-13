@@ -41,7 +41,7 @@ require_once($CFG->dirroot . '/backup/util/includes/restore_includes.php');
  */
 final class quiz_manager_test extends \advanced_testcase {
     /** @var string Question html as the MathGPT api sends it. */
-    const HTML = '<p><a href="{lock_url}" target="_blank" data-mathgpt-lock="SIG1">Click here</a> to start, resume, '
+    const HTML = '<p><a href="{lock_url}#mathgpt-lock=SIG1" target="_blank">Click here</a> to start, resume, '
         . 'or review your progress.<br>When you have submitted your MathGPT exam, choose True and submit this quiz.</p>';
 
     /** @var \stdClass Course. */
@@ -127,7 +127,7 @@ final class quiz_manager_test extends \advanced_testcase {
         $this->assertEquals(0, (float) $question->defaultmark);
         $this->assertStringContainsString(s(quiz_manager::lock_url($made['key'])->out(false)), $question->questiontext);
         $this->assertStringContainsString('/local/' . substr('local_mathgpt', 6) . '/lock.php?key=', $question->questiontext);
-        $this->assertStringContainsString('data-mathgpt-lock="SIG1"', $question->questiontext);
+        $this->assertStringContainsString('#mathgpt-lock=SIG1', $question->questiontext);
         $this->assertStringNotContainsString('{lock_url}', $question->questiontext);
         $answers = $DB->get_records('question_answers', ['question' => $made['questionid']]);
         $right = array_filter($answers, fn($a) => (float) $a->fraction === 1.0);
@@ -154,11 +154,6 @@ final class quiz_manager_test extends \advanced_testcase {
         unset_config('ltitoolid', 'local_mathgpt');
         $this->expectException(admin_step_exception::class);
         $this->make();
-    }
-
-    public function test_create_refuses_bad_question_html(): void {
-        $this->expectException(\invalid_parameter_exception::class);
-        $this->make(['question_html' => '<script>alert(1)</script>{lock_url}']);
     }
 
     public function test_create_needs_the_placeholder(): void {
@@ -203,7 +198,7 @@ final class quiz_manager_test extends \advanced_testcase {
         $this->assertSame(2000000000, $row['timeclose']);
         $this->assertSame('SIG1', $row['lock_params']->mathgpt_lock);
         $this->assertSame('42', $row['lock_params']->assignment_id);
-        $this->assertStringContainsString('data-mathgpt-lock="SIG1"', $row['question_html']);
+        $this->assertStringContainsString('#mathgpt-lock=SIG1', $row['question_html']);
         $this->assertStringContainsString('/mod/quiz/view.php?id=' . $made['quiz_cmid'], $row['quiz_url']);
     }
 
@@ -233,7 +228,7 @@ final class quiz_manager_test extends \advanced_testcase {
 
         $row = (new api_handler())->dispatch('get_locked_quizzes', ['courseid' => $this->course->id])[0];
         $this->assertSame('SIG2', $row['lock_params']->mathgpt_lock);
-        $this->assertStringContainsString('data-mathgpt-lock="SIG2"', $row['question_html']);
+        $this->assertStringContainsString('#mathgpt-lock=SIG2', $row['question_html']);
         $this->assertCount(1, $DB->get_records('quiz_slots', ['quizid' => $made['quizid']]));
     }
 
@@ -299,6 +294,7 @@ final class quiz_manager_test extends \advanced_testcase {
         );
 
         $DB->set_field('quiz_attempts', 'state', 'finished', ['quiz' => $made['quizid']]);
+        $manager->record_pass($made['lock_cmid'], (int) $student->id); // The allowed launch used up the first pass.
         $this->assertSame('no_attempt', $manager->check_entry($made['lock_cmid'], (int) $student->id)['reason']);
         $this->assertNull($manager->find_entry('not-a-key', (int) $student->id));
     }
@@ -372,7 +368,7 @@ final class quiz_manager_test extends \advanced_testcase {
         $this->assertNotNull($copy['lock_cmid']);
         $this->assertNotSame($made['lock_cmid'], $copy['lock_cmid']);
         $this->assertSame('SIG1', $copy['lock_params']->mathgpt_lock);
-        $this->assertStringContainsString('data-mathgpt-lock="SIG1"', $copy['question_html']);
+        $this->assertStringContainsString('#mathgpt-lock=SIG1', $copy['question_html']);
         $this->assertStringContainsString('lock.php?key=' . $made['key'], $copy['question_html']);
         $lockcm = get_fast_modinfo($target->id)->get_cm($copy['lock_cmid']);
         $this->assertEquals(0, $lockcm->visibleoncoursepage, 'the copied lock activity stays stealth');
@@ -387,10 +383,112 @@ final class quiz_manager_test extends \advanced_testcase {
         ]);
         $copy = (new quiz_manager())->list((int) $target->id)[0];
         $this->assertSame('SIG9', $copy['lock_params']->mathgpt_lock);
-        $this->assertStringContainsString('data-mathgpt-lock="SIG9"', $copy['question_html']);
+        $this->assertStringContainsString('#mathgpt-lock=SIG9', $copy['question_html']);
         // The original is untouched.
         $original = (new quiz_manager())->list((int) $this->course->id)[0];
         $this->assertSame('SIG1', $original['lock_params']->mathgpt_lock);
-        $this->assertStringContainsString('data-mathgpt-lock="SIG1"', $original['question_html']);
+        $this->assertStringContainsString('#mathgpt-lock=SIG1', $original['question_html']);
+    }
+
+    /**
+     * Start an attempt row for a student (find_entry reads only the table).
+     *
+     * @param array $made Create result.
+     * @param int $userid Student.
+     */
+    private function attempt(array $made, int $userid): void {
+        global $DB;
+        $DB->insert_record('quiz_attempts', (object) [
+            'quiz' => $made['quizid'], 'userid' => $userid, 'attempt' => 1, 'uniqueid' => random_int(100000, 999999),
+            'layout' => '1,0', 'currentpage' => 0, 'preview' => 0, 'state' => 'inprogress',
+            'timestart' => time(), 'timefinish' => 0, 'timemodified' => time(), 'timemodifiedoffline' => 0,
+            'timecheckstate' => null, 'sumgrades' => null,
+        ]);
+    }
+
+    public function test_a_pass_lets_in_one_launch_only(): void {
+        $made = $this->make();
+        $student = $this->getDataGenerator()->create_and_enrol($this->course, 'student');
+        $this->attempt($made, (int) $student->id);
+        $manager = new quiz_manager();
+        $manager->record_pass($made['lock_cmid'], (int) $student->id);
+
+        $this->assertTrue($manager->check_entry($made['lock_cmid'], (int) $student->id)['allowed']);
+        $this->assertSame('no_pass', $manager->check_entry($made['lock_cmid'], (int) $student->id)['reason']);
+        $this->assertSame(60, quiz_manager::PASS_TTL);
+    }
+
+    public function test_an_attempt_in_another_course_with_the_same_key_does_not_count(): void {
+        global $DB;
+        $made = $this->make();
+        $student = $this->getDataGenerator()->create_and_enrol($this->course, 'student');
+        // A copy: another course holding the same pair key, where the student has an attempt in progress.
+        $other = $this->getDataGenerator()->create_course();
+        $quiz2 = $this->getDataGenerator()->create_module('quiz', ['course' => $other->id,
+            'idnumber' => quiz_manager::QUIZ_PREFIX . $made['key']]);
+        $this->attempt(['quizid' => $quiz2->id], (int) $student->id);
+        $manager = new quiz_manager();
+        $manager->record_pass($made['lock_cmid'], (int) $student->id);
+
+        $this->assertSame('no_attempt', $manager->check_entry($made['lock_cmid'], (int) $student->id)['reason']);
+        $this->assertTrue($DB->record_exists('quiz', ['id' => $quiz2->id]));
+    }
+
+    public function test_a_retry_with_the_same_signature_gets_the_first_pair(): void {
+        global $DB;
+        $first = $this->make();
+        $again = $this->make(['name' => 'Midterm (renamed)']);
+
+        $this->assertSame($first['quiz_cmid'], $again['quiz_cmid']);
+        $this->assertSame($first['lock_cmid'], $again['lock_cmid']);
+        $this->assertTrue($again['adopted']);
+        $this->assertCount(1, (new quiz_manager())->list((int) $this->course->id));
+        $this->assertSame('Midterm (renamed)', $DB->get_field('quiz', 'name', ['id' => $first['quizid']]));
+        $other = $this->make(['lock_params' => ['assignment_id' => '43', 'mathgpt_lock' => 'SIG2']]);
+        $this->assertNotSame($first['quiz_cmid'], $other['quiz_cmid']);
+    }
+
+    public function test_review_pages_never_show_the_question(): void {
+        global $DB;
+        $made = $this->make();
+        $quiz = $DB->get_record('quiz', ['id' => $made['quizid']]);
+        $during = \mod_quiz\question\display_options::DURING;
+        $this->assertSame($during, (int) $quiz->reviewattempt, 'the question shows only during the attempt');
+    }
+
+    public function test_the_question_html_is_cleaned_and_the_link_kept(): void {
+        global $DB;
+        $made = $this->make(['question_html' => '<p><a href="{lock_url}#mathgpt-lock=SIG1" target="_blank">Click here</a>'
+            . '<img src="x" onerror="alert(1)"><script>alert(2)</script></p>']);
+        $text = $DB->get_field('question', 'questiontext', ['id' => $made['questionid']]);
+        $this->assertStringNotContainsString('onerror', $text);
+        $this->assertStringNotContainsString('<script', $text);
+        $this->assertStringContainsString('lock.php?key=' . $made['key'] . '#mathgpt-lock=SIG1', $text);
+    }
+
+    public function test_a_teacher_deleted_quiz_leaves_no_lock_activity_behind(): void {
+        global $DB;
+        $made = $this->make();
+        \core_courseformat\formatactions::cm($this->course->id)->delete($made['quiz_cmid']);
+
+        try {
+            (new api_handler())->dispatch('delete_locked_quiz', ['cmid' => $made['quiz_cmid'], 'lock_cmid' => $made['lock_cmid']]);
+            $this->fail('expected not found');
+        } catch (\dml_missing_record_exception $e) {
+            $this->assertFalse($DB->record_exists('course_modules', ['id' => $made['lock_cmid']]));
+        }
+    }
+
+    public function test_a_plain_lti_activity_is_never_taken_for_an_orphan_lock(): void {
+        global $DB;
+        $made = $this->make();
+        $plain = (new lti_manager())->create((int) $this->course->id, 1, 'Homework', []);
+        \core_courseformat\formatactions::cm($this->course->id)->delete($made['quiz_cmid']);
+        try {
+            (new api_handler())->dispatch('delete_locked_quiz', ['cmid' => $made['quiz_cmid'], 'lock_cmid' => $plain['cmid']]);
+        } catch (\dml_missing_record_exception $e) {
+            unset($e);
+        }
+        $this->assertTrue($DB->record_exists('course_modules', ['id' => $plain['cmid']]));
     }
 }

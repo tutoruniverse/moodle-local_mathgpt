@@ -534,20 +534,14 @@ class api_handler {
     }
 
     /**
-     * Question html param. It must hold the {lock_url} placeholder and no script.
-     *
-     * Not run through HTML Purifier: that would mangle the placeholder in the href and drop the link's
-     * data-mathgpt-lock marker (the copy match reads it). Moodle shows question text unpurified anyway (a
-     * teacher's own text), so this refuses only what a link and two lines of text never need.
+     * Question html param. It must hold the {lock_url} placeholder; the quiz manager runs it through Moodle's HTML
+     * cleaning once the link is in, and refuses it when the link does not survive.
      *
      * @param mixed $value Raw value.
      * @return string
      */
     private function question_html($value): string {
         $html = trim((string) $value);
-        if (preg_match('/<\s*(script|iframe|object|embed|style|form)\b|\son[a-z]+\s*=|javascript:/i', $html)) {
-            throw new \invalid_parameter_exception('question_html may hold only text and links');
-        }
         if (strlen($html) > 10000) {
             throw new \invalid_parameter_exception('question_html is too long');
         }
@@ -616,6 +610,7 @@ class api_handler {
         $context = \context_course::instance($courseid);
         require_capability('moodle/course:manageactivities', $context);
         require_capability('mod/quiz:addinstance', $context);
+        require_capability('moodle/question:add', $context);
         return (new quiz_manager())->create($courseid, $sectionnum, $name, $html, $lockparams, $visible, $timeclose);
     }
 
@@ -652,11 +647,17 @@ class api_handler {
     /**
      * Delete a locked quiz and its lock activity.
      *
-     * @param array $params cmid.
+     * @param array $params cmid, optional lock_cmid (removed even when the quiz is gone).
      * @return array {success, deleted}
      */
     private function delete_locked_quiz(array $params): array {
-        return (new quiz_manager())->delete($this->locked_quiz_cmid($params));
+        $cmid = $this->positive_int($params, 'cmid');
+        $lockcmid = isset($params['lock_cmid']) ? validate_param($params['lock_cmid'], PARAM_INT) : 0;
+        if (get_coursemodule_from_id('quiz', $cmid)) {
+            require_capability('moodle/course:manageactivities', \context_module::instance($cmid));
+        }
+        // A quiz already gone answers "not found" (HTTP 404), after its left-over lock activity is removed.
+        return (new quiz_manager())->delete($cmid, $lockcmid > 0 ? $lockcmid : null);
     }
 
     /**

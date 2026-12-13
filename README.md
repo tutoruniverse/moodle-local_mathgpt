@@ -186,11 +186,11 @@ Removes a section. Fails if the section contains modules unless `force` is set.
 
 ---
 
-### Locked quizzes (1.3.0)
+### Locked quizzes (1.3.0; 1.3.1)
 
 A **locked quiz** is a Moodle quiz that opens a MathGPT exam, for exams taken in LockDown Browser. It is a pair of
 course modules that share a random 16-hex-char `key`: the quiz (idnumber `mathgpt_lockquiz_<key>`, worth 0, unlimited
-attempts, one True/False question "MathGPT exam" with mark 0) and a **stealth** LTI activity of the MathGPT tool
+attempts, review pages that never show the question, one True/False question "MathGPT exam" with mark 0) and a **stealth** LTI activity of the MathGPT tool
 (idnumber `mathgpt_lock_<key>`, available but not shown on the course page). The question links to
 `/local/mathgpt/lock.php?key=<key>`. Course Import copies both modules with their idnumbers, so a copied course keeps
 working pairs.
@@ -201,11 +201,11 @@ Without them `create_locked_quiz` answers HTTP 409 with `code` `no_tool` or `ste
 | Function | Params | Returns |
 |---|---|---|
 | `get_plugin_info` | — | `{component, version, release, functions, allowstealth, ltitoolid}` |
-| `create_locked_quiz` | `courseid`, `sectionnum`, `name`, `question_html` (holds `{lock_url}`), `lock_params` (custom params of the lock activity), `visible`, `timeclose` (0 = none) | `{quiz_cmid, quizid, questionid, lock_cmid, key, quiz_url}`; on a failure it deletes what it made |
+| `create_locked_quiz` | `courseid`, `sectionnum`, `name`, `question_html` (holds `{lock_url}`; cleaned by Moodle's HTML cleaning once the link is in), `lock_params` (custom params of the lock activity), `visible`, `timeclose` (0 = none) | `{quiz_cmid, quizid, questionid, lock_cmid, key, quiz_url}`; on a failure it deletes what it made. A pair whose lock activity already holds the same `mathgpt_lock` is returned again (`adopted: true`), so a retried call makes no second quiz |
 | `update_locked_quiz` | `cmid` (quiz), optional `name`, `visible`, `timeclose`, `question_html`, `lock_params` | `{quiz_cmid, lock_cmid, key}` |
-| `delete_locked_quiz` | `cmid` (quiz) | `{success, deleted}` (quiz and lock activity) |
+| `delete_locked_quiz` | `cmid` (quiz), optional `lock_cmid` | `{success, deleted}` (quiz and lock activity; idnumbers cleared first, so a recycle-bin restore is no working pair). A quiz already gone: 404, after its left-over `lock_cmid` is removed |
 | `get_locked_quizzes` | `courseid` | `[{quiz_cmid, quizid, name, visible, timeclose, key, lock_cmid, lock_params, question_html, quiz_url}]` |
-| `check_lock_entry` | `lock_cmid`, `userid` | `{allowed, reason: ok\|no_pass\|no_attempt}`: the user passed `lock.php` in the last 10 minutes and has an attempt in progress on the quiz |
+| `check_lock_entry` | `lock_cmid`, `userid` | `{allowed, reason: ok\|no_pass\|no_attempt}`: the user passed `lock.php` in the last 60 seconds and has an attempt in progress on the quiz of that course; a yes uses the pass up |
 
 Each needs `moodle/course:manageactivities` in the course. A gone quiz answers HTTP 404. `get_course_contents` leaves
 out lock activities and marks a locked quiz module with `locked_quiz: true`. An unknown function answers HTTP 400 with
