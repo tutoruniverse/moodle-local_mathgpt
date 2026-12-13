@@ -281,6 +281,38 @@ class quiz_manager {
     }
 
     /**
+     * Called before any course module is deleted: when it is a locked quiz, delete its lock activity too (cleared
+     * idnumber first, so the lock's own delete does not come back here). Never stops the quiz's delete.
+     *
+     * @param \stdClass $cm The course_modules row being deleted.
+     */
+    public static function delete_lock_of(\stdClass $cm): void {
+        global $DB;
+
+        $idnumber = (string) ($cm->idnumber ?? '');
+        if (strpos($idnumber, self::QUIZ_PREFIX) !== 0) {
+            return;
+        }
+        $key = substr($idnumber, strlen(self::QUIZ_PREFIX));
+        try {
+            $lock = $DB->get_record_select(
+                'course_modules',
+                'course = ? AND idnumber = ? AND deletioninprogress = 0',
+                [$cm->course, self::LOCK_PREFIX . $key],
+                'id',
+                IGNORE_MULTIPLE
+            );
+            if ($lock) {
+                $DB->set_field('course_modules', 'idnumber', '', ['id' => $lock->id]);
+                self::delete_cm((int) $cm->course, (int) $lock->id);
+            }
+        } catch (\Throwable $e) {
+            debugging('local_mathgpt: could not delete the lock activity of quiz ' . $cm->id . ': ' . $e->getMessage(),
+                DEBUG_DEVELOPER);
+        }
+    }
+
+    /**
      * Delete a lock activity whose quiz is gone. Only a cm that is a lock activity (its idnumber) is touched.
      *
      * @param int $lockcmid Lock activity cmid.
