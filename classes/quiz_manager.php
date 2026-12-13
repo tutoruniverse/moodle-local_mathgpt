@@ -57,8 +57,11 @@ class quiz_manager {
     const LINK_PLACEHOLDER = '{lock_url}';
     /** Name of the True/False question (AC-301). */
     const QUESTION_NAME = 'MathGPT exam';
-    /** How long a pass through lock.php lets the LTI launch in, in seconds. */
-    const PASS_TTL = 600;
+    /** How long a pass through lock.php lets the LTI launch in, in seconds. The launch follows the click at once;
+     * the pass is also used up by the launch it lets in. */
+    const PASS_TTL = 60;
+    /** The custom param that carries MathGPT's lock signature: one pair per signature (idempotent create). */
+    const SIGNATURE_PARAM = 'mathgpt_lock';
 
     /**
      * Whether a key has the shape this plugin makes (16 lowercase hex characters).
@@ -113,6 +116,26 @@ class quiz_manager {
             throw new admin_step_exception('no_tool');
         }
         get_course($courseid); // Throws dml_missing_record_exception if not found.
+
+        // A caller that timed out and tries again gets the pair the first try made (no second visible quiz).
+        $signature = (string) ($lockparams[self::SIGNATURE_PARAM] ?? '');
+        if ($signature !== '') {
+            foreach ($this->list($courseid) as $pair) {
+                if ($pair['lock_cmid'] && (string) ($pair['lock_params']->{self::SIGNATURE_PARAM} ?? '') === $signature) {
+                    $this->update($pair['quiz_cmid'], ['name' => $name, 'visible' => $visible, 'timeclose' => $timeclose]);
+                    $quizrow = $this->question_row((object) ['id' => $pair['quizid']]);
+                    return [
+                        'quiz_cmid'  => $pair['quiz_cmid'],
+                        'quizid'     => $pair['quizid'],
+                        'questionid' => $quizrow ? (int) $quizrow->id : 0,
+                        'lock_cmid'  => $pair['lock_cmid'],
+                        'key'        => $pair['key'],
+                        'quiz_url'   => $pair['quiz_url'],
+                        'adopted'    => true,
+                    ];
+                }
+            }
+        }
 
         $key = bin2hex(random_bytes(8));
         $made = [];
@@ -228,10 +251,26 @@ class quiz_manager {
      * @param int $quizcmid Quiz course module id.
      * @return array {success, deleted}
      */
-    public function delete(int $quizcmid): array {
-        [$cm, , $key] = $this->load_quiz($quizcmid);
+    public function delete(int $quizcmid, ?int $lockcmid = null): array {
+        global $DB;
+
+        try {
+            [$cm, , $key] = $this->load_quiz($quizcmid);
+        } catch (\dml_missing_record_exception $e) {
+            // The teacher deleted the quiz in Moodle: its lock activity may still be there. Remove it, then answer
+            // "not found" for the quiz as before.
+            if ($lockcmid) {
+                $this->delete_orphan_lock($lockcmid);
+            }
+            throw $e;
+        }
         $deleted = [];
         $lockcm = $this->find_lock_cm((int) $cm->course, $key);
+        // Clear the idnumbers first: a copy restored from the recycle bin is then a plain quiz and activity, never a
+        // working pair for an exam MathGPT has deleted.
+        foreach (array_filter([$lockcm ? (int) $lockcm->id : null, (int) $cm->id]) as $id) {
+            $DB->set_field('course_modules', 'idnumber', '', ['id' => $id]);
+        }
         if ($lockcm !== null) {
             self::delete_cm((int) $cm->course, (int) $lockcm->id);
             $deleted[] = (int) $lockcm->id;
@@ -239,6 +278,31 @@ class quiz_manager {
         self::delete_cm((int) $cm->course, (int) $cm->id);
         $deleted[] = (int) $cm->id;
         return ['success' => true, 'deleted' => $deleted];
+    }
+
+    /**
+     * Delete a lock activity whose quiz is gone. Only a cm that is a lock activity (its idnumber) is touched.
+     *
+     * @param int $lockcmid Lock activity cmid.
+     */
+    private function delete_orphan_lock(int $lockcmid): void {
+        global $DB;
+
+        $cm = $DB->get_record('course_modules', ['id' => $lockcmid]);
+        if (!$cm || strpos((string) $cm->idnumber, self::LOCK_PREFIX) !== 0 || !empty($cm->deletioninprogress)) {
+            return;
+        }
+        require_capability('moodle/course:manageactivities', \context_module::instance($lockcmid));
+        $key = substr($cm->idnumber, strlen(self::LOCK_PREFIX));
+        if ($DB->record_exists_select(
+            'course_modules',
+            'course = ? AND idnumber = ? AND deletioninprogress = 0',
+            [$cm->course, self::QUIZ_PREFIX . $key]
+        )) {
+            return; // Its quiz is still there: not an orphan.
+        }
+        $DB->set_field('course_modules', 'idnumber', '', ['id' => $lockcmid]);
+        self::delete_cm((int) $cm->course, $lockcmid);
     }
 
     /**
@@ -291,12 +355,13 @@ class quiz_manager {
      * @param int    $userid User id.
      * @return \stdClass|null {lockcmid, quizcmid, courseid} or null.
      */
-    public function find_entry(string $key, int $userid): ?\stdClass {
+    public function find_entry(string $key, int $userid, ?int $courseid = null): ?\stdClass {
         global $DB;
 
         if (!self::is_key($key)) {
             return null;
         }
+        $incourse = $courseid ? 'AND lcm.course = :courseid' : '';
         $rows = $DB->get_records_sql(
             "SELECT lcm.id AS lockcmid, qcm.id AS quizcmid, lcm.course AS courseid, MAX(qa.timemodified) AS lasttouch
                FROM {course_modules} lcm
@@ -306,13 +371,14 @@ class quiz_manager {
                JOIN {modules} qm ON qm.id = qcm.module AND qm.name = 'quiz'
                JOIN {quiz_attempts} qa ON qa.quiz = qcm.instance AND qa.userid = :userid
                                        AND qa.state IN ('inprogress', 'overdue')
-              WHERE lcm.idnumber = :lockidn AND lcm.deletioninprogress = 0
+              WHERE lcm.idnumber = :lockidn AND lcm.deletioninprogress = 0 $incourse
            GROUP BY lcm.id, qcm.id, lcm.course
            ORDER BY lasttouch DESC",
             [
                 'quizidn' => self::QUIZ_PREFIX . $key,
                 'lockidn' => self::LOCK_PREFIX . $key,
                 'userid'  => $userid,
+                'courseid' => (int) $courseid,
             ],
             0,
             1
@@ -340,7 +406,8 @@ class quiz_manager {
 
     /**
      * Whether an LTI launch of this lock activity by this user may open the exam: the user passed lock.php for it
-     * within PASS_TTL and still has an attempt in progress on its quiz.
+     * within PASS_TTL and still has an attempt in progress on its quiz in this course. A pass lets in one launch: it
+     * is used up when it answers yes, so the same pass cannot open the exam again in another browser.
      *
      * @param int $lockcmid Lock activity cmid.
      * @param int $userid   User id.
@@ -353,10 +420,11 @@ class quiz_manager {
             return ['allowed' => false, 'reason' => 'no_pass'];
         }
         $key = substr((string) $lockcm->idnumber, strlen(self::LOCK_PREFIX));
-        $entry = $this->find_entry($key, $userid);
+        $entry = $this->find_entry($key, $userid, (int) $lockcm->course);
         if ($entry === null || $entry->lockcmid !== $lockcmid) {
             return ['allowed' => false, 'reason' => 'no_attempt'];
         }
+        $this->pass_cache()->delete("{$userid}_{$lockcmid}");
         return ['allowed' => true, 'reason' => 'ok'];
     }
 
@@ -443,7 +511,12 @@ class quiz_manager {
      * @return string
      */
     private function question_text(string $html, string $key): string {
-        return str_replace(self::LINK_PLACEHOLDER, s(self::lock_url($key)->out(false)), $html);
+        $url = s(self::lock_url($key)->out(false));
+        $clean = clean_text(str_replace(self::LINK_PLACEHOLDER, $url, $html), FORMAT_HTML);
+        if (strpos($clean, $url) === false) {
+            throw new \invalid_parameter_exception('question_html: the lock link did not survive HTML cleaning');
+        }
+        return $clean;
     }
 
     /**
@@ -499,10 +572,13 @@ class quiz_manager {
             'showuserpicture'        => 0,
             'showblocks'             => 0,
         ];
+        // Review pages never show the question (its link holds the lock key): "The attempt" and everything under it
+        // are off after the attempt; during the attempt the student needs the question.
         foreach (['attempt', 'correctness', 'maxmarks', 'marks', 'specificfeedback', 'generalfeedback',
                 'rightanswer', 'overallfeedback'] as $field) {
-            foreach (['during', 'immediately', 'open', 'closed'] as $when) {
-                $info->{$field . $when} = 1;
+            $info->{$field . 'during'} = 1;
+            foreach (['immediately', 'open', 'closed'] as $when) {
+                $info->{$field . $when} = 0;
             }
         }
         $info = create_module($info);
