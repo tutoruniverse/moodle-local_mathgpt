@@ -491,4 +491,24 @@ final class quiz_manager_test extends \advanced_testcase {
         }
         $this->assertTrue($DB->record_exists('course_modules', ['id' => $plain['cmid']]));
     }
+
+    public function test_a_quiz_deleted_in_moodle_takes_its_lock_activity(): void {
+        global $DB;
+        $made = $this->make();
+
+        \core_courseformat\formatactions::cm($this->course->id)->delete($made['quiz_cmid']);
+
+        $this->assertFalse($DB->record_exists('course_modules', ['id' => $made['quiz_cmid']]));
+        $this->assertFalse($DB->record_exists('course_modules', ['id' => $made['lock_cmid']]));
+    }
+
+    public function test_deleting_a_plain_quiz_touches_nothing_else(): void {
+        global $DB;
+        $made = $this->make();
+        $plain = $this->getDataGenerator()->create_module('quiz', ['course' => $this->course->id]);
+
+        \core_courseformat\formatactions::cm($this->course->id)->delete($plain->cmid);
+
+        $this->assertTrue($DB->record_exists('course_modules', ['id' => $made['lock_cmid']]));
+    }
 }

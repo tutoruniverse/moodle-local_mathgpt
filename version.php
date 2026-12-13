@@ -25,8 +25,8 @@
 defined('MOODLE_INTERNAL') || die();
 
 $plugin->component = 'local_mathgpt';
-$plugin->version   = 2026121401;
+$plugin->version   = 2026121402;
 $plugin->requires  = 2023100900; // Moodle 4.3.
 $plugin->maturity  = MATURITY_STABLE;
-$plugin->release      = '1.3.1';
+$plugin->release      = '1.3.2';
 $plugin->dependencies = ['local_oauth2' => ANY_VERSION];
