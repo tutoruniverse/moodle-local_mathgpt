@@ -125,7 +125,8 @@ final class quiz_manager_test extends \advanced_testcase {
         $this->assertSame('truefalse', $question->qtype);
         $this->assertSame('MathGPT exam', $question->name);
         $this->assertEquals(0, (float) $question->defaultmark);
-        $this->assertStringContainsString('/local/mathgpt/lock.php?key=' . $made['key'], $question->questiontext);
+        $this->assertStringContainsString(s(quiz_manager::lock_url($made['key'])->out(false)), $question->questiontext);
+        $this->assertStringContainsString('/local/' . substr('local_mathgpt', 6) . '/lock.php?key=', $question->questiontext);
         $this->assertStringContainsString('data-mathgpt-lock="SIG1"', $question->questiontext);
         $this->assertStringNotContainsString('{lock_url}', $question->questiontext);
         $answers = $DB->get_records('question_answers', ['question' => $made['questionid']]);
