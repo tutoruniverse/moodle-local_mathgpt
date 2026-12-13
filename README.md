@@ -186,7 +186,7 @@ Removes a section. Fails if the section contains modules unless `force` is set.
 
 ---
 
-### Locked quizzes (1.1.0)
+### Locked quizzes (1.3.0)
 
 A **locked quiz** is a Moodle quiz that opens a MathGPT exam, for exams taken in LockDown Browser. It is a pair of
 course modules that share a random 16-hex-char `key`: the quiz (idnumber `mathgpt_lockquiz_<key>`, worth 0, unlimited
