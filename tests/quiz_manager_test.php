@@ -295,6 +295,53 @@ final class quiz_manager_test extends \advanced_testcase {
         $this->assertSame(0, quiz_manager::hide_locks_of_hidden_quizzes());
     }
 
+    public function test_a_quiz_shown_in_moodle_shows_its_lock_activity_when_a_student_opens_lock_php(): void {
+        $made = $this->make(['visible' => 0]);
+        // The teacher shows the quiz from Moodle's course page: MathGPT sends no update.
+        set_coursemodule_visible($made['quiz_cmid'], 1);
+        $student = $this->getDataGenerator()->create_and_enrol($this->course, 'student');
+        $this->attempt($made, (int) $student->id);
+        $entry = (new quiz_manager())->find_entry($made['key'], (int) $student->id);
+
+        quiz_manager::follow_quiz_of_entry($entry, (int) $student->id);
+
+        $lockcm = get_fast_modinfo($this->course->id, (int) $student->id)->get_cm($made['lock_cmid']);
+        $this->assertEquals(1, $lockcm->visible);
+        $this->assertTrue($lockcm->uservisible, 'the LTI launch does not stop at "activity hidden"');
+        $this->assertEquals(0, $lockcm->visibleoncoursepage, 'still not on the course page');
+    }
+
+    public function test_a_quiz_hidden_in_moodle_hides_its_lock_activity_when_a_student_opens_lock_php(): void {
+        $made = $this->make();
+        $student = $this->getDataGenerator()->create_and_enrol($this->course, 'student');
+        $this->attempt($made, (int) $student->id);
+        set_coursemodule_visible($made['quiz_cmid'], 0);
+        $entry = (new quiz_manager())->find_entry($made['key'], (int) $student->id);
+
+        quiz_manager::follow_quiz_of_entry($entry, (int) $student->id);
+
+        $this->assertEquals(0, get_fast_modinfo($this->course->id)->get_cm($made['lock_cmid'])->visible);
+    }
+
+    public function test_a_quiz_the_student_cannot_see_never_shows_its_lock_activity(): void {
+        global $DB;
+        $made = $this->make(['visible' => 0]);
+        set_coursemodule_visible($made['quiz_cmid'], 1);
+        // Shown, but restricted from this student (here: available only from a date far ahead).
+        $restriction = json_encode(\core_availability\tree::get_root_json(
+            [\availability_date\condition::get_json('>=', time() + YEARSECS)]
+        ));
+        $DB->set_field('course_modules', 'availability', $restriction, ['id' => $made['quiz_cmid']]);
+        rebuild_course_cache($this->course->id, true);
+        $student = $this->getDataGenerator()->create_and_enrol($this->course, 'student');
+        $this->attempt($made, (int) $student->id);
+        $entry = (new quiz_manager())->find_entry($made['key'], (int) $student->id);
+
+        quiz_manager::follow_quiz_of_entry($entry, (int) $student->id);
+
+        $this->assertEquals(0, get_fast_modinfo($this->course->id)->get_cm($made['lock_cmid'])->visible);
+    }
+
     public function test_delete_removes_quiz_and_lock(): void {
         global $DB;
         $made = $this->make();

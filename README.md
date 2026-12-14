@@ -214,7 +214,9 @@ out lock activities and marks a locked quiz module with `locked_quiz: true`. An 
 `code: unknown_function`.
 
 **`lock.php?key=`** (student, signed in to Moodle): finds the pair with that key where the user has an attempt in
-progress on the quiz, records a pass (application cache, no table) and opens `/mod/lti/launch.php` of the lock activity.
+progress on the quiz, makes the lock activity follow the quiz's visibility (a teacher may have shown or hidden the
+quiz in Moodle itself; shown only when the quiz is shown and the user can see it), records a pass (application cache,
+no table) and opens `/mod/lti/launch.php` of the lock activity.
 With no attempt in progress it shows "Start this quiz first, then use its link."
 
 ## Security notes
