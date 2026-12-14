@@ -266,6 +266,23 @@ class quiz_manager {
     }
 
     /**
+     * Make an entry's lock activity follow its quiz before lock.php opens it. A teacher can show or hide the quiz in
+     * Moodle itself, which MathGPT does not hear about, so the lock activity would stay as it was. It is shown only
+     * when the quiz is shown and this user can see it, so a hidden quiz's (a draft exam's) lock activity stays hidden.
+     *
+     * @param \stdClass $entry  A find_entry result.
+     * @param int       $userid The user who opens it.
+     */
+    public static function follow_quiz_of_entry(\stdClass $entry, int $userid): void {
+        $quizcm = get_fast_modinfo($entry->courseid, $userid)->get_cm($entry->quizcmid);
+        if (!$quizcm->visible) {
+            self::follow_quiz_visibility($entry->lockcmid, 0);
+        } else if ($quizcm->uservisible) {
+            self::follow_quiz_visibility($entry->lockcmid, 1);
+        }
+    }
+
+    /**
      * Hide the lock activity of every hidden locked quiz (pairs made before lock activities followed their quiz).
      *
      * @return int How many lock activities were hidden.

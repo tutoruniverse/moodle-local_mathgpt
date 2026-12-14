@@ -17,8 +17,9 @@
 /**
  * The link inside a locked quiz's question: opens the MathGPT exam for a student who is taking that quiz.
  *
- * It finds the quiz's lock activity, checks that the user has an attempt in progress on the quiz, records a pass
- * (MathGPT asks for it when the LTI launch arrives) and starts the LTI launch of the lock activity at top level.
+ * It finds the quiz's lock activity, checks that the user has an attempt in progress on the quiz, makes the lock
+ * activity follow the quiz's visibility (a teacher may have shown the quiz in Moodle itself), records a pass (MathGPT
+ * asks for it when the LTI launch arrives) and starts the LTI launch of the lock activity at top level.
  *
  * @package   local_mathgpt
  * @copyright 2026 MathGPT <backend@gotitapp.co>
@@ -42,6 +43,7 @@ $PAGE->set_title(get_string('lockpagetitle', 'local_mathgpt'));
 $manager = new quiz_manager();
 $entry = $manager->find_entry($key, (int) $USER->id);
 if ($entry !== null) {
+    quiz_manager::follow_quiz_of_entry($entry, (int) $USER->id);
     $manager->record_pass($entry->lockcmid, (int) $USER->id);
     redirect(new moodle_url('/mod/lti/launch.php', ['id' => $entry->lockcmid, 'triggerview' => 0]));
 }
