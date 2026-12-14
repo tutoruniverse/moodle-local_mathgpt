@@ -223,13 +223,76 @@ final class quiz_manager_test extends \advanced_testcase {
         $modinfo = get_fast_modinfo($this->course->id);
         $this->assertEquals(0, $modinfo->get_cm($made['quiz_cmid'])->visible);
         $lockcm = $modinfo->get_cm($made['lock_cmid']);
-        $this->assertEquals(1, $lockcm->visible);
-        $this->assertEquals(0, $lockcm->visibleoncoursepage);
+        $this->assertEquals(0, $lockcm->visible, 'the lock activity hides with its quiz');
+        $this->assertEquals(0, $DB->get_field('course_modules', 'visibleoncoursepage', ['id' => $made['lock_cmid']]));
 
         $row = (new api_handler())->dispatch('get_locked_quizzes', ['courseid' => $this->course->id])[0];
         $this->assertSame('SIG2', $row['lock_params']->mathgpt_lock);
         $this->assertStringContainsString('#mathgpt-lock=SIG2', $row['question_html']);
         $this->assertCount(1, $DB->get_records('quiz_slots', ['quizid' => $made['quizid']]));
+    }
+
+    /**
+     * The lock activities a student of the course finds in Moodle's activity index (mod/lti/index.php).
+     *
+     * @return string[] Their names.
+     */
+    private function lti_index_names_for_a_student(): array {
+        $student = $this->getDataGenerator()->create_and_enrol($this->course, 'student');
+        $this->setUser($student);
+        $names = array_values(array_map(fn($lti) => $lti->name, get_all_instances_in_course('lti', $this->course)));
+        $this->setUser($this->teacher);
+        return $names;
+    }
+
+    public function test_a_hidden_quiz_keeps_its_lock_activity_out_of_the_students_activity_index(): void {
+        global $DB;
+        $made = $this->make(['visible' => 0]);
+
+        $this->assertEquals(0, get_fast_modinfo($this->course->id)->get_cm($made['lock_cmid'])->visible);
+        // Moodle reads a hidden activity as on the course page; the stored 0 keeps it stealth once shown.
+        $this->assertEquals(0, $DB->get_field('course_modules', 'visibleoncoursepage', ['id' => $made['lock_cmid']]));
+        $this->assertSame([], $this->lti_index_names_for_a_student());
+    }
+
+    public function test_showing_the_quiz_shows_its_lock_activity_stealth(): void {
+        $made = $this->make(['visible' => 0]);
+
+        (new api_handler())->dispatch('update_locked_quiz', ['cmid' => $made['quiz_cmid'], 'visible' => 1]);
+
+        $modinfo = get_fast_modinfo($this->course->id);
+        $this->assertEquals(1, $modinfo->get_cm($made['quiz_cmid'])->visible);
+        $lockcm = $modinfo->get_cm($made['lock_cmid']);
+        $this->assertEquals(1, $lockcm->visible, 'a student can launch it from lock.php');
+        $this->assertEquals(0, $lockcm->visibleoncoursepage, 'still not on the course page');
+    }
+
+    public function test_a_rename_of_a_hidden_quiz_keeps_its_lock_activity_hidden(): void {
+        $made = $this->make(['visible' => 0]);
+
+        (new api_handler())->dispatch('update_locked_quiz', ['cmid' => $made['quiz_cmid'], 'name' => 'Final']);
+
+        $lockcm = get_fast_modinfo($this->course->id)->get_cm($made['lock_cmid']);
+        $this->assertEquals(0, $lockcm->visible);
+        $this->assertSame('Final (MathGPT lock, do not delete)', $lockcm->name);
+    }
+
+    public function test_the_upgrade_hides_the_lock_activities_of_hidden_quizzes_made_before(): void {
+        $draft = $this->make(['visible' => 0]);
+        $published = $this->make([
+            'name' => 'Published',
+            'lock_params' => ['assignment_id' => '43', 'educator_uid' => '7', 'mathgpt_lock' => 'SIG2'],
+        ]);
+        // As an older version made it: the draft's lock activity visible (stealth).
+        set_coursemodule_visible($draft['lock_cmid'], 1, 0);
+
+        $this->assertSame(1, quiz_manager::hide_locks_of_hidden_quizzes());
+
+        $modinfo = get_fast_modinfo($this->course->id);
+        $this->assertEquals(0, $modinfo->get_cm($draft['lock_cmid'])->visible);
+        $this->assertEquals(1, $modinfo->get_cm($published['lock_cmid'])->visible);
+        $this->assertEquals(0, $modinfo->get_cm($published['lock_cmid'])->visibleoncoursepage);
+        $this->assertSame(0, quiz_manager::hide_locks_of_hidden_quizzes());
     }
 
     public function test_delete_removes_quiz_and_lock(): void {

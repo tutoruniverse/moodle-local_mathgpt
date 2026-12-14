@@ -191,7 +191,9 @@ Removes a section. Fails if the section contains modules unless `force` is set.
 A **locked quiz** is a Moodle quiz that opens a MathGPT exam, for exams taken in LockDown Browser. It is a pair of
 course modules that share a random 16-hex-char `key`: the quiz (idnumber `mathgpt_lockquiz_<key>`, worth 0, unlimited
 attempts, review pages that never show the question, one True/False question "MathGPT exam" with mark 0) and a **stealth** LTI activity of the MathGPT tool
-(idnumber `mathgpt_lock_<key>`, available but not shown on the course page). The question links to
+(idnumber `mathgpt_lock_<key>`, available but not shown on the course page). The lock activity is shown and hidden
+with its quiz (`visible` on create and update): Moodle's External tools index lists every stealth activity to students,
+so a hidden quiz's (a draft exam's) lock activity is hidden too. The question links to
 `/local/mathgpt/lock.php?key=<key>`. Course Import copies both modules with their idnumbers, so a copied course keeps
 working pairs.
 

@@ -39,7 +39,9 @@ require_once($CFG->dirroot . '/mod/quiz/locallib.php');
  * - the quiz (idnumber "mathgpt_lockquiz_<key>"), worth 0, unlimited attempts, holding one True/False question
  *   whose text links to this plugin's lock.php?key=<key>;
  * - a stealth LTI activity of the MathGPT tool (idnumber "mathgpt_lock_<key>"): available, but not on the course
- *   page, so a student reaches it only through lock.php, from inside the quiz.
+ *   page, so a student reaches it only through lock.php, from inside the quiz. It is shown and hidden with its quiz:
+ *   Moodle's activity index (mod/lti/index.php) lists every activity a student can open, stealth ones included, so
+ *   a hidden quiz's lock activity is hidden too (a draft exam's title never reaches students).
  *
  * Moodle's course Import copies both modules with their idnumbers and the question text, so a copied course holds
  * the same pair under new cmids. Nothing here keys on a cmid that a copy changes.
@@ -148,7 +150,7 @@ class quiz_manager {
                 $sectionnum,
                 $this->lock_name($name),
                 $lockparams,
-                ['idnumber' => self::LOCK_PREFIX . $key, 'visibleoncoursepage' => 0]
+                ['idnumber' => self::LOCK_PREFIX . $key, 'visible' => $visible ? 1 : 0, 'visibleoncoursepage' => 0]
             );
             $made[] = (int) $lock['cmid'];
 
@@ -237,12 +239,58 @@ class quiz_manager {
             }
             (new lti_manager())->update((int) $lockcm->id, $lockupdates);
         }
+        if ($lockcm !== null && isset($updates['visible'])) {
+            self::follow_quiz_visibility((int) $lockcm->id, (int) $updates['visible']);
+        }
 
         return [
             'quiz_cmid' => (int) $cm->id,
             'lock_cmid' => $lockcm ? (int) $lockcm->id : null,
             'key'       => $key,
         ];
+    }
+
+    /**
+     * Show or hide a lock activity with its quiz. Shown, it stays stealth (available, not on the course page).
+     *
+     * @param int $lockcmid Lock activity cmid.
+     * @param int $visible  1 when the quiz is shown to students.
+     */
+    public static function follow_quiz_visibility(int $lockcmid, int $visible): void {
+        $visible = $visible ? 1 : 0;
+        $cm = get_coursemodule_from_id('lti', $lockcmid, 0, false, MUST_EXIST);
+        if ((int) $cm->visible === $visible && (int) $cm->visibleoncoursepage === 0) {
+            return;
+        }
+        set_coursemodule_visible($lockcmid, $visible, 0);
+    }
+
+    /**
+     * Hide the lock activity of every hidden locked quiz (pairs made before lock activities followed their quiz).
+     *
+     * @return int How many lock activities were hidden.
+     */
+    public static function hide_locks_of_hidden_quizzes(): int {
+        global $DB;
+
+        $quizlike = $DB->sql_like('qcm.idnumber', ':quizprefix');
+        $rows = $DB->get_records_sql(
+            "SELECT lcm.id
+               FROM {course_modules} qcm
+               JOIN {modules} qm ON qm.id = qcm.module AND qm.name = 'quiz'
+               JOIN {course_modules} lcm ON lcm.course = qcm.course AND lcm.deletioninprogress = 0 AND lcm.visible = 1
+                    AND lcm.idnumber = " . $DB->sql_concat(':lockprefix', $DB->sql_substr('qcm.idnumber', strlen(self::QUIZ_PREFIX) + 1)) . "
+               JOIN {modules} lm ON lm.id = lcm.module AND lm.name = 'lti'
+              WHERE qcm.visible = 0 AND qcm.deletioninprogress = 0 AND $quizlike",
+            [
+                'quizprefix' => $DB->sql_like_escape(self::QUIZ_PREFIX) . '%',
+                'lockprefix' => self::LOCK_PREFIX,
+            ]
+        );
+        foreach ($rows as $row) {
+            self::follow_quiz_visibility((int) $row->id, 0);
+        }
+        return count($rows);
     }
 
     /**
