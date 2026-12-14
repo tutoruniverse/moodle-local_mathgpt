@@ -77,7 +77,7 @@ class lti_manager {
      * @param int    $sectionnum   Section number (0 = top).
      * @param string $name         Display name shown in the course.
      * @param array  $customparams Optional key-value pairs sent as LTI custom parameters.
-     * @param array  $options      Optional: idnumber (string), visibleoncoursepage (0/1).
+     * @param array  $options      Optional: idnumber (string), visible (0/1), visibleoncoursepage (0/1).
      * @return array { cmid: int, coursemodule_url: string }
      * @throws \moodle_exception If LTI tool ID is not configured in plugin settings.
      */
@@ -110,7 +110,7 @@ class lti_manager {
         $moduleinfo->toolurl                    = $launchurl;
         $moduleinfo->name                       = $name;
         $moduleinfo->instructorcustomparameters = $this->encode_custom_params($customparams);
-        $moduleinfo->visible                    = 1;
+        $moduleinfo->visible                    = (int) ($options['visible'] ?? 1);
         $moduleinfo->visibleoncoursepage        = (int) ($options['visibleoncoursepage'] ?? 1);
         $moduleinfo->introeditor                = ['text' => '', 'format' => FORMAT_HTML, 'itemid' => 0];
         $moduleinfo->grade                      = 0;
