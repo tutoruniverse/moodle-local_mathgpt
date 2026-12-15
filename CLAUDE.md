@@ -60,6 +60,15 @@ POST /local/mathgpt/api.php
 | `create_section` | Adds a section to a course |
 | `update_section` | Updates section name, visibility, or summary |
 | `delete_section` | Removes a section |
+| `get_plugin_info` | Version, function list, `allowstealth`, `ltitoolid` |
+| `create_locked_quiz` / `update_locked_quiz` / `delete_locked_quiz` / `get_locked_quizzes` | Locked quizzes (`classes/quiz_manager.php`; README "Locked quizzes") |
+| `check_lock_entry` | Whether a lock LTI launch came through `lock.php` with a quiz attempt in progress |
+
+### Locked quizzes (`classes/quiz_manager.php`, `lock.php`)
+
+A quiz + stealth LTI activity pair keyed by a random key in their cm idnumbers (`mathgpt_lockquiz_<key>`,
+`mathgpt_lock_<key>`); see README. A renamed copy (`local_mathgpt_dev`) must build its own paths from the component
+name or `__DIR__`, never from a literal `/local/mathgpt/` (the bundle rewrites only `local_mathgpt`).
 
 ### LTI Manager (`classes/lti_manager.php`)
 

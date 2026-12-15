@@ -24,8 +24,9 @@
 define('NO_MOODLE_COOKIES', true);
 
 require_once(__DIR__ . '/../../config.php');
-require_once($CFG->dirroot . '/local/mathgpt/classes/auth.php');
-require_once($CFG->dirroot . '/local/mathgpt/classes/api_handler.php');
+// Load this copy's own classes (a renamed copy such as local_mathgpt_dev lives in its own folder).
+require_once(__DIR__ . '/classes/auth.php');
+require_once(__DIR__ . '/classes/api_handler.php');
 
 use local_mathgpt\auth;
 use local_mathgpt\api_handler;
@@ -67,9 +68,17 @@ $PAGE->set_context(\context_system::instance());
 try {
     $data = (new api_handler())->dispatch($function, $params);
     echo json_encode(['success' => true, 'data' => $data]);
+} catch (\local_mathgpt\admin_step_exception $e) {
+    // The site lacks an admin step (e.g. allowstealth off): the caller shows "ask your Moodle admin".
+    http_response_code(409);
+    echo json_encode(['success' => false, 'error' => $e->getMessage(), 'code' => $e->stepcode]);
 } catch (\invalid_parameter_exception $e) {
     http_response_code(400);
-    echo json_encode(['success' => false, 'error' => $e->getMessage()]);
+    $response = ['success' => false, 'error' => $e->getMessage()];
+    if (strpos($e->getMessage(), 'Unknown function') !== false) {
+        $response['code'] = 'unknown_function';
+    }
+    echo json_encode($response);
 } catch (\dml_missing_record_exception $e) {
     http_response_code(404);
     echo json_encode(['success' => false, 'error' => get_string('resourcenotfound', 'local_mathgpt')]);

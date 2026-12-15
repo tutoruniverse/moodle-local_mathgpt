@@ -59,7 +59,7 @@ class lti_manager {
      * @param string $raw Raw custom parameter string (key=value lines).
      * @return array Decoded key-value pairs.
      */
-    private function decode_custom_params(string $raw): array {
+    public function decode_custom_params(string $raw): array {
         $result = [];
         foreach (explode("\n", $raw) as $line) {
             [$k, $v] = array_pad(explode('=', $line, 2), 2, '');
@@ -77,10 +77,17 @@ class lti_manager {
      * @param int    $sectionnum   Section number (0 = top).
      * @param string $name         Display name shown in the course.
      * @param array  $customparams Optional key-value pairs sent as LTI custom parameters.
+     * @param array  $options      Optional: idnumber (string), visible (0/1), visibleoncoursepage (0/1).
      * @return array { cmid: int, coursemodule_url: string }
      * @throws \moodle_exception If LTI tool ID is not configured in plugin settings.
      */
-    public function create(int $courseid, int $sectionnum, string $name, array $customparams = []): array {
+    public function create(
+        int $courseid,
+        int $sectionnum,
+        string $name,
+        array $customparams = [],
+        array $options = []
+    ): array {
         $toolid = (int) get_config('local_mathgpt', 'ltitoolid');
         if (!$toolid) {
             throw new \moodle_exception('notoolid', 'local_mathgpt');
@@ -103,10 +110,11 @@ class lti_manager {
         $moduleinfo->toolurl                    = $launchurl;
         $moduleinfo->name                       = $name;
         $moduleinfo->instructorcustomparameters = $this->encode_custom_params($customparams);
-        $moduleinfo->visible                    = 1;
+        $moduleinfo->visible                    = (int) ($options['visible'] ?? 1);
+        $moduleinfo->visibleoncoursepage        = (int) ($options['visibleoncoursepage'] ?? 1);
         $moduleinfo->introeditor                = ['text' => '', 'format' => FORMAT_HTML, 'itemid' => 0];
         $moduleinfo->grade                      = 0;
-        $moduleinfo->cmidnumber                 = '';
+        $moduleinfo->cmidnumber                 = (string) ($options['idnumber'] ?? '');
 
         $moduleinfo = create_module($moduleinfo);
 
@@ -157,6 +165,8 @@ class lti_manager {
         $moduleinfo->visible                    = isset($updates['visible'])
             ? (int) $updates['visible']
             : (int) $cm->visible;
+        // Keep a stealth activity stealth (update_module would show it on the course page again).
+        $moduleinfo->visibleoncoursepage        = (int) $cm->visibleoncoursepage;
         $moduleinfo->instructorcustomparameters = isset($updates['custom_params'])
             ? $this->encode_custom_params($updates['custom_params'])
             : ($lti->instructorcustomparameters ?? '');

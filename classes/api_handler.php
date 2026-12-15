@@ -29,7 +29,9 @@ defined('MOODLE_INTERNAL') || die();
 global $CFG;
 require_once($CFG->dirroot . '/course/modlib.php');
 require_once($CFG->dirroot . '/course/lib.php');
-require_once($CFG->dirroot . '/local/mathgpt/classes/lti_manager.php');
+require_once(__DIR__ . '/lti_manager.php');
+require_once(__DIR__ . '/quiz_manager.php');
+require_once(__DIR__ . '/admin_step_exception.php');
 
 /**
  * Dispatches API requests for the local_mathgpt plugin.
@@ -67,6 +69,18 @@ class api_handler {
                 return $this->update_section($params);
             case 'delete_section':
                 return $this->delete_section($params);
+            case 'get_plugin_info':
+                return $this->get_plugin_info();
+            case 'create_locked_quiz':
+                return $this->create_locked_quiz($params);
+            case 'update_locked_quiz':
+                return $this->update_locked_quiz($params);
+            case 'delete_locked_quiz':
+                return $this->delete_locked_quiz($params);
+            case 'get_locked_quizzes':
+                return $this->get_locked_quizzes($params);
+            case 'check_lock_entry':
+                return $this->check_lock_entry($params);
             default:
                 throw new \invalid_parameter_exception("Unknown function: {$function}");
         }
@@ -194,12 +208,20 @@ class api_handler {
                 if (!$cm->uservisible) {
                     continue;
                 }
+                // 3. A locked quiz's lock activity is not course content: it opens only from inside its quiz.
+                $idnumber = (string) $cm->idnumber;
+                if ($cm->modname === 'lti' && strpos($idnumber, quiz_manager::LOCK_PREFIX) === 0) {
+                    continue;
+                }
                 $module = [
                     'id'      => (int)$cm->id,
                     'modname' => $cm->modname,
                     'name'    => $cm->name,
                     'visible' => (int)$cm->visible,
                 ];
+                if ($cm->modname === 'quiz' && strpos($idnumber, quiz_manager::QUIZ_PREFIX) === 0) {
+                    $module['locked_quiz'] = true;
+                }
                 if ($cm->modname === 'lti' && !empty($ltiparams[(int)$cm->id])) {
                     $module['custom_params'] = $ltiparams[(int)$cm->id];
                 }
@@ -427,5 +449,241 @@ class api_handler {
             'section' => (int) $section->section,
             'name'    => get_section_name($course, $section),
         ];
+    }
+
+    /** Functions this plugin version answers (get_plugin_info lists them). */
+    const FUNCTIONS = [
+        'get_courses', 'get_course', 'get_course_contents',
+        'create_lti_activity', 'update_lti_activity', 'delete_lti_activity',
+        'create_section', 'update_section', 'delete_section',
+        'get_plugin_info', 'create_locked_quiz', 'update_locked_quiz', 'delete_locked_quiz',
+        'get_locked_quizzes', 'check_lock_entry',
+    ];
+
+    /**
+     * This plugin copy's version and the site settings its functions need.
+     *
+     * @return array {component, version, release, functions, allowstealth, ltitoolid}
+     */
+    private function get_plugin_info(): array {
+        global $CFG;
+        $plugin = \core_plugin_manager::instance()->get_plugin_info('local_mathgpt');
+        return [
+            'component'    => 'local_mathgpt',
+            'version'      => (int) ($plugin->versiondisk ?? 0),
+            'release'      => (string) ($plugin->release ?? ''),
+            'functions'    => self::FUNCTIONS,
+            'allowstealth' => !empty($CFG->allowstealth),
+            'ltitoolid'    => (int) get_config('local_mathgpt', 'ltitoolid'),
+        ];
+    }
+
+    /**
+     * A positive int param.
+     *
+     * @param array  $params Request params.
+     * @param string $field  Name.
+     * @return int
+     * @throws \invalid_parameter_exception When missing or not positive.
+     */
+    private function positive_int(array $params, string $field): int {
+        if (!isset($params[$field]) || $params[$field] === '') {
+            throw new \invalid_parameter_exception("Missing required param: {$field}");
+        }
+        $value = validate_param($params[$field], PARAM_INT);
+        if ($value <= 0) {
+            throw new \invalid_parameter_exception("{$field} must be a positive integer");
+        }
+        return $value;
+    }
+
+    /**
+     * Optional 0/1 param.
+     *
+     * @param array  $params Request params.
+     * @param string $field  Name.
+     * @return int|null
+     */
+    private function optional_flag(array $params, string $field): ?int {
+        if (!isset($params[$field])) {
+            return null;
+        }
+        $value = validate_param($params[$field], PARAM_INT);
+        if ($value !== 0 && $value !== 1) {
+            throw new \invalid_parameter_exception("{$field} must be 0 or 1");
+        }
+        return $value;
+    }
+
+    /**
+     * Optional Unix time param (0 = none).
+     *
+     * @param array  $params Request params.
+     * @param string $field  Name.
+     * @return int|null
+     */
+    private function optional_time(array $params, string $field): ?int {
+        if (!isset($params[$field])) {
+            return null;
+        }
+        $value = validate_param($params[$field], PARAM_INT);
+        if ($value < 0) {
+            throw new \invalid_parameter_exception("{$field} must be 0 or a Unix time");
+        }
+        return $value;
+    }
+
+    /**
+     * Question html param. It must hold the {lock_url} placeholder; the quiz manager runs it through Moodle's HTML
+     * cleaning once the link is in, and refuses it when the link does not survive.
+     *
+     * @param mixed $value Raw value.
+     * @return string
+     */
+    private function question_html($value): string {
+        $html = trim((string) $value);
+        if (strlen($html) > 10000) {
+            throw new \invalid_parameter_exception('question_html is too long');
+        }
+        if (strpos($html, quiz_manager::LINK_PLACEHOLDER) === false) {
+            throw new \invalid_parameter_exception('question_html must hold the {lock_url} placeholder');
+        }
+        return $html;
+    }
+
+    /**
+     * Custom params of the lock activity.
+     *
+     * @param mixed $value Raw value (an object/array of key => value).
+     * @return array
+     */
+    private function lock_params($value): array {
+        if (!is_array($value)) {
+            throw new \invalid_parameter_exception('lock_params must be an object');
+        }
+        $result = [];
+        foreach ($value as $k => $v) {
+            $cleankey = validate_param((string) $k, PARAM_ALPHANUMEXT);
+            $result[$cleankey] = clean_param((string) $v, PARAM_TEXT);
+        }
+        return $result;
+    }
+
+    /**
+     * The quiz cm of a locked quiz, with the caller's right to change it checked.
+     *
+     * @param array $params Request params with cmid.
+     * @return int
+     */
+    private function locked_quiz_cmid(array $params): int {
+        $cmid = $this->positive_int($params, 'cmid');
+        // Throws dml_missing_record_exception (HTTP 404) when the module is gone.
+        get_coursemodule_from_id('quiz', $cmid, 0, false, MUST_EXIST);
+        require_capability('moodle/course:manageactivities', \context_module::instance($cmid));
+        return $cmid;
+    }
+
+    /**
+     * Make a locked quiz (quiz + stealth lock activity + True/False question).
+     *
+     * @param array $params courseid, sectionnum, name, question_html, lock_params, visible, timeclose.
+     * @return array {quiz_cmid, quizid, questionid, lock_cmid, key, quiz_url}
+     */
+    private function create_locked_quiz(array $params): array {
+        $courseid = $this->positive_int($params, 'courseid');
+        if (!isset($params['sectionnum']) || $params['sectionnum'] === '') {
+            throw new \invalid_parameter_exception('Missing required param: sectionnum');
+        }
+        $sectionnum = validate_param($params['sectionnum'], PARAM_INT);
+        if ($sectionnum < 0) {
+            throw new \invalid_parameter_exception('sectionnum must be a non-negative integer');
+        }
+        $name = clean_param((string) ($params['name'] ?? ''), PARAM_TEXT);
+        if ($name === '') {
+            throw new \invalid_parameter_exception('name cannot be empty');
+        }
+        $html = $this->question_html($params['question_html'] ?? '');
+        $lockparams = $this->lock_params($params['lock_params'] ?? []);
+        $visible = $this->optional_flag($params, 'visible') ?? 1;
+        $timeclose = $this->optional_time($params, 'timeclose') ?? 0;
+
+        $context = \context_course::instance($courseid);
+        require_capability('moodle/course:manageactivities', $context);
+        require_capability('mod/quiz:addinstance', $context);
+        require_capability('moodle/question:add', $context);
+        return (new quiz_manager())->create($courseid, $sectionnum, $name, $html, $lockparams, $visible, $timeclose);
+    }
+
+    /**
+     * Change a locked quiz: name, visibility, close time, question text, lock activity params (copy relink).
+     *
+     * @param array $params cmid + optional name, visible, timeclose, question_html, lock_params.
+     * @return array {quiz_cmid, lock_cmid, key}
+     */
+    private function update_locked_quiz(array $params): array {
+        $cmid = $this->locked_quiz_cmid($params);
+        $updates = [];
+        if (isset($params['name'])) {
+            $updates['name'] = clean_param((string) $params['name'], PARAM_TEXT);
+            if ($updates['name'] === '') {
+                throw new \invalid_parameter_exception('name cannot be empty');
+            }
+        }
+        if (($visible = $this->optional_flag($params, 'visible')) !== null) {
+            $updates['visible'] = $visible;
+        }
+        if (($timeclose = $this->optional_time($params, 'timeclose')) !== null) {
+            $updates['timeclose'] = $timeclose;
+        }
+        if (isset($params['question_html'])) {
+            $updates['question_html'] = $this->question_html($params['question_html']);
+        }
+        if (isset($params['lock_params'])) {
+            $updates['lock_params'] = $this->lock_params($params['lock_params']);
+        }
+        return (new quiz_manager())->update($cmid, $updates);
+    }
+
+    /**
+     * Delete a locked quiz and its lock activity.
+     *
+     * @param array $params cmid, optional lock_cmid (removed even when the quiz is gone).
+     * @return array {success, deleted}
+     */
+    private function delete_locked_quiz(array $params): array {
+        $cmid = $this->positive_int($params, 'cmid');
+        $lockcmid = isset($params['lock_cmid']) ? validate_param($params['lock_cmid'], PARAM_INT) : 0;
+        if (get_coursemodule_from_id('quiz', $cmid)) {
+            require_capability('moodle/course:manageactivities', \context_module::instance($cmid));
+        }
+        // A quiz already gone answers "not found" (HTTP 404), after its left-over lock activity is removed.
+        return (new quiz_manager())->delete($cmid, $lockcmid > 0 ? $lockcmid : null);
+    }
+
+    /**
+     * Every locked quiz of a course.
+     *
+     * @param array $params courseid.
+     * @return array List of locked quizzes.
+     */
+    private function get_locked_quizzes(array $params): array {
+        $courseid = $this->positive_int($params, 'courseid');
+        get_course($courseid); // Throws dml_missing_record_exception if absent.
+        require_capability('moodle/course:manageactivities', \context_course::instance($courseid));
+        return (new quiz_manager())->list($courseid);
+    }
+
+    /**
+     * Whether a user's LTI launch of a lock activity came through lock.php with a quiz attempt in progress.
+     *
+     * @param array $params lock_cmid, userid.
+     * @return array {allowed, reason}
+     */
+    private function check_lock_entry(array $params): array {
+        $lockcmid = $this->positive_int($params, 'lock_cmid');
+        $userid = $this->positive_int($params, 'userid');
+        get_coursemodule_from_id('lti', $lockcmid, 0, false, MUST_EXIST);
+        require_capability('moodle/course:manageactivities', \context_module::instance($lockcmid));
+        return (new quiz_manager())->check_entry($lockcmid, $userid);
     }
 }
